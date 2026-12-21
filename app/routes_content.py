@@ -1,0 +1,168 @@
+import re
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from . import validators as v
+from .db import get_db
+from .deps import require_super
+from .models import Content, User
+
+router = APIRouter(prefix="/api/content", tags=["content"])
+
+_DATE_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+# کلیدهای مجاز هر نوع (هر چیز دیگر دور ریخته می‌شود) + کلیدهای اجباری
+SPEC: dict[str, tuple[set[str], set[str]]] = {
+    "branches": ({"id", "name", "address", "locationUrl"}, {"id", "name"}),
+    "sessions": ({"id", "branchId", "weekday", "startTime", "endTime", "style", "group", "dateKey"},
+                 {"id", "weekday", "startTime", "endTime"}),
+    "daynotes": ({"id", "dateKey", "branchId", "type", "style", "startTime", "note"},
+                 {"id", "dateKey", "type"}),
+    "messages": ({"id", "title", "body", "type", "authorName", "authorTitle", "authorBeltKey",
+                  "authorStripes", "branchId", "style", "createdAt", "expiresAt"},
+                 {"id", "type", "createdAt", "expiresAt"}),
+    "education": ({"id", "type", "title", "body", "mediaUrl", "mediaUrls", "duration",
+                   "categories", "level", "authorName", "createdAt"},
+                  {"id", "type", "title"}),
+    "links": ({"website", "instagram", "youtube", "phone", "whatsapp", "telegram", "bale"}, set()),
+    "video": ({"authorName", "title", "description", "duration", "date", "videoUrl", "tags"}, {"title"}),
+}
+SINGLETON = {"links", "video"}
+SINGLETON_ID = "main"
+MAX_STR = 5000
+
+
+class ContentBody(BaseModel):
+    data: dict
+
+
+def _clean_value(val):
+    if val is None or isinstance(val, (bool, int, float)):
+        return val
+    if isinstance(val, str):
+        if len(val) > MAX_STR:
+            raise HTTPException(422, "متن ارسالی خیلی طولانی است.")
+        return val
+    if isinstance(val, list):
+        if len(val) > 50:
+            raise HTTPException(422, "لیست ارسالی خیلی بلند است.")
+        return [_clean_value(x) for x in val if isinstance(x, (str, int, float, bool))]
+    raise HTTPException(422, "ساختار داده نامعتبر است.")
+
+
+def _iso(val) -> bool:
+    try:
+        datetime.fromisoformat(str(val))
+        return True
+    except ValueError:
+        return False
+
+
+def _validate(db: Session, kind: str, item_id: str, raw: dict) -> dict:
+    allowed, required = SPEC[kind]
+    data = {k: _clean_value(raw[k]) for k in allowed if k in raw}
+    if kind not in SINGLETON:
+        data["id"] = item_id
+    for key in required:
+        if key not in data or data[key] in (None, ""):
+            raise HTTPException(422, "اطلاعات ارسالی ناقص است.")
+
+    branch_id = data.get("branchId") or ""
+    if kind in {"sessions", "daynotes"} and branch_id:
+        if db.get(Content, ("branches", branch_id)) is None:
+            raise HTTPException(422, "شعبه‌ی انتخاب‌شده وجود ندارد.")
+
+    if kind == "sessions":
+        if not isinstance(data["weekday"], int) or not 1 <= data["weekday"] <= 7:
+            raise HTTPException(422, "روز هفته نامعتبر است.")
+        if data.get("style", "both") not in v.STYLES:
+            raise HTTPException(422, "نوع تمرین نامعتبر است.")
+        if data.get("dateKey") and not _DATE_RX.match(str(data["dateKey"])):
+            raise HTTPException(422, "تاریخ نامعتبر است.")
+    elif kind == "daynotes":
+        if data["type"] not in {"normal", "extra", "closed"}:
+            raise HTTPException(422, "نوع یادداشت نامعتبر است.")
+        if not _DATE_RX.match(str(data["dateKey"])):
+            raise HTTPException(422, "تاریخ نامعتبر است.")
+        if data.get("style", "both") not in v.STYLES:
+            raise HTTPException(422, "نوع تمرین نامعتبر است.")
+    elif kind == "messages":
+        if data["type"] not in {"announcement", "note", "message"}:
+            raise HTTPException(422, "نوع پیام نامعتبر است.")
+        if not (_iso(data["createdAt"]) and _iso(data["expiresAt"])):
+            raise HTTPException(422, "زمان پیام نامعتبر است.")
+    elif kind == "education":
+        if data["type"] not in {"video", "blog"}:
+            raise HTTPException(422, "نوع محتوا نامعتبر است.")
+        if "createdAt" in data and not _iso(data["createdAt"]):
+            raise HTTPException(422, "زمان نامعتبر است.")
+    return data
+
+
+def _check_kind(kind: str, item_id: str) -> None:
+    if kind not in SPEC:
+        raise HTTPException(404, "نوع محتوا پیدا نشد.")
+    if kind in SINGLETON and item_id != SINGLETON_ID:
+        raise HTTPException(404, "شناسه‌ی نامعتبر؛ برای این نوع فقط «main» مجاز است.")
+
+
+@router.put("/{kind}/{item_id}", status_code=204)
+def put_content(
+    kind: str, item_id: str, body: ContentBody,
+    actor: User = Depends(require_super), db: Session = Depends(get_db),
+):
+    _check_kind(kind, item_id)
+    if len(item_id) > 40:
+        raise HTTPException(422, "شناسه‌ی نامعتبر است.")
+    data = _validate(db, kind, item_id, body.data)
+
+    row = db.get(Content, (kind, item_id))
+    if row is None:
+        db.add(Content(kind=kind, id=item_id, data=data))
+    else:
+        row.data = data
+
+    if kind == "daynotes":
+        # برای هر (تاریخ، شعبه) فقط یک یادداشت؛ مثل setCalendarDayNote در اپ
+        for other in db.scalars(select(Content).where(Content.kind == "daynotes", Content.id != item_id)):
+            if other.data.get("dateKey") == data["dateKey"] and (other.data.get("branchId") or "") == (data.get("branchId") or ""):
+                db.delete(other)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.delete("/messages", status_code=204)
+def clear_messages_of_type(
+    type: str = Query(..., pattern="^(announcement|note|message)$"),
+    actor: User = Depends(require_super), db: Session = Depends(get_db),
+):
+    for row in db.scalars(select(Content).where(Content.kind == "messages")):
+        if row.data.get("type") == type:
+            db.delete(row)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.delete("/{kind}/{item_id}", status_code=204)
+def delete_content(
+    kind: str, item_id: str,
+    actor: User = Depends(require_super), db: Session = Depends(get_db),
+):
+    _check_kind(kind, item_id)
+    row = db.get(Content, (kind, item_id))
+    if row is not None:
+        db.delete(row)
+    if kind == "branches":
+        # وابسته‌ها بی‌صاحب نمانند (مثل removeBranch در اپ)
+        for other in db.scalars(select(Content).where(Content.kind.in_(("sessions", "daynotes")))):
+            if other.data.get("branchId") == item_id:
+                db.delete(other)
+        for u in db.scalars(select(User)):
+            if item_id in (u.branch_ids or []):
+                u.branch_ids = [b for b in u.branch_ids if b != item_id]
+    db.commit()
+    return Response(status_code=204)
