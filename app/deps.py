@@ -8,7 +8,7 @@ from .models import User
 from .security import decode_token
 
 STAFF = {"admin", "superAdmin"}
-_PRESENCE_THROTTLE_SECONDS = 60
+_PRESENCE_THROTTLE_SECONDS = 15
 
 
 def get_current_user(

@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import inspect, select, text
 
@@ -42,11 +43,26 @@ def _ensure_user_columns() -> None:
         "is_injured": "BOOLEAN DEFAULT FALSE",
         "hide_from_ranking": "BOOLEAN DEFAULT FALSE",
         "last_seen_at": "TIMESTAMP",
+        "age": "INTEGER",
+        "phone": "VARCHAR(40) DEFAULT ''",
+        "onboarding_done": "BOOLEAN DEFAULT FALSE",
     }
     with engine.begin() as conn:
         for col, ddl in additions.items():
             if col not in existing:
                 conn.execute(text(f"ALTER TABLE users ADD COLUMN {col} {ddl}"))
+
+
+
+def _ensure_award_columns() -> None:
+    """افزودن ایمن ستون image_b64 به جدول awards در دیتابیس‌های قبلی."""
+    insp = inspect(engine)
+    if "awards" not in insp.get_table_names():
+        return
+    existing = {col["name"] for col in insp.get_columns("awards")}
+    if "image_b64" not in existing:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE awards ADD COLUMN image_b64 TEXT DEFAULT ''"))
 
 
 def bootstrap_admin() -> None:
@@ -91,11 +107,19 @@ def bootstrap_admin() -> None:
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(engine)
     _ensure_user_columns()
+    _ensure_award_columns()
     bootstrap_admin()
     yield
 
 
 app = FastAPI(title="Iran Jiu-Jitsu Academy API", version="1.2.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=config.CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(content_router)

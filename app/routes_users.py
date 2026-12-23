@@ -116,6 +116,9 @@ class PatchUserBody(BaseModel):
     giColor: str | None = Field(default=None, max_length=40)
     nogiColor: str | None = Field(default=None, max_length=40)
     isInjured: bool | None = None
+    age: int | None = Field(default=None, ge=5, le=120)
+    phone: str | None = Field(default=None, max_length=40)
+    onboardingDone: bool | None = None
     hideFromRanking: bool | None = None
 
 
@@ -193,9 +196,20 @@ def patch_user(
         if body.nogiColor is not None:
             target.nogi_color = body.nogiColor.strip()
 
-    if body.isInjured is not None:
+
+    if body.age is not None or body.phone is not None or body.onboardingDone is not None:
         if not (is_self or staff_can_touch):
             raise HTTPException(403, "دسترسی کافی ندارید.")
+        if body.age is not None:
+            target.age = body.age
+        if body.phone is not None:
+            target.phone = body.phone.strip()
+        if body.onboardingDone is not None:
+            target.onboarding_done = body.onboardingDone
+
+    if body.isInjured is not None:
+        if not is_self:
+            raise HTTPException(403, "فقط خود کاربر می‌تواند وضعیت مصدومیت را تغییر دهد.")
         target.is_injured = body.isInjured
 
     if body.hideFromRanking is not None:
@@ -253,6 +267,7 @@ class AwardBody(BaseModel):
     date: str = Field(default="", max_length=60)
     description: str = Field(default="", max_length=2000)
     type: Literal["gold", "silver", "bronze", "rank", "certificate"] = "gold"
+    imageBase64: str | None = Field(default=None, max_length=2_000_000)
 
 
 @router.post("/{user_id}/awards", status_code=201)
@@ -267,6 +282,7 @@ def add_award(user_id: str, body: AwardBody, request: Request, actor: User = Dep
         date=body.date.strip(),
         description=body.description.strip(),
         type=body.type,
+        image_b64=(body.imageBase64 or "").strip(),
     )
     db.add(award)
     log_action(db, 'user.award_add', request=request, actor=actor, target_id=target.id, details={'awardId': award.id, 'title': award.title, 'type': award.type})
@@ -286,6 +302,8 @@ def update_award(
     award.date = body.date.strip()
     award.description = body.description.strip()
     award.type = body.type
+    if body.imageBase64 is not None:
+        award.image_b64 = body.imageBase64.strip()
     db.commit()
     return Response(status_code=204)
 
@@ -403,3 +421,188 @@ def get_image(
         media_type=img.mime,
         headers={"ETag": str(img.version), "Cache-Control": "private, max-age=0"},
     )
+
+
+class CompetitionBody(BaseModel):
+    id: str | None = Field(default=None, max_length=40)
+    title: str = Field(max_length=300)
+    type: str = Field(default="گی", max_length=80)
+    date: str = Field(default="", max_length=60)
+    result: str = Field(default="", max_length=120)
+    description: str = Field(default="", max_length=2000)
+
+
+@router.post("/{user_id}/competitions", status_code=201)
+def add_competition(
+    user_id: str,
+    body: CompetitionBody,
+    request: Request,
+    actor: User = Depends(require_super),
+    db: Session = Depends(get_db),
+):
+    target = _get_user(db, user_id)
+    if not body.title.strip():
+        raise HTTPException(422, "نام مسابقه را وارد کنید.")
+    comp = Competition(
+        id=body.id or new_user_id(),
+        user_id=target.id,
+        title=body.title.strip(),
+        comp_type=body.type.strip() or "گی",
+        date=body.date.strip(),
+        result=body.result.strip(),
+        description=body.description.strip(),
+    )
+    db.add(comp)
+    log_action(
+        db,
+        "user.competition_add",
+        request=request,
+        actor=actor,
+        target_id=target.id,
+        details={"competitionId": comp.id, "title": comp.title, "type": comp.comp_type},
+    )
+    db.commit()
+    return {"id": comp.id}
+
+
+@router.put("/{user_id}/competitions/{comp_id}", status_code=204)
+def update_competition(
+    user_id: str,
+    comp_id: str,
+    body: CompetitionBody,
+    actor: User = Depends(require_super),
+    db: Session = Depends(get_db),
+):
+    comp = db.scalar(select(Competition).where(Competition.user_id == user_id, Competition.id == comp_id))
+    if comp is None:
+        raise HTTPException(404, "مسابقه پیدا نشد.")
+    comp.title = body.title.strip()
+    comp.comp_type = body.type.strip() or "گی"
+    comp.date = body.date.strip()
+    comp.result = body.result.strip()
+    comp.description = body.description.strip()
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.delete("/{user_id}/competitions/{comp_id}", status_code=204)
+def delete_competition(
+    user_id: str,
+    comp_id: str,
+    request: Request,
+    actor: User = Depends(require_super),
+    db: Session = Depends(get_db),
+):
+    comp = db.scalar(select(Competition).where(Competition.user_id == user_id, Competition.id == comp_id))
+    if comp is not None:
+        log_action(
+            db,
+            "user.competition_delete",
+            request=request,
+            actor=actor,
+            target_id=user_id,
+            details={"competitionId": comp_id},
+        )
+        db.delete(comp)
+        db.commit()
+    return Response(status_code=204)
+
+
+class BeltHistoryBody(BaseModel):
+    id: str | None = Field(default=None, max_length=40)
+    beltKey: str = Field(default="white", max_length=20)
+    stripes: int = Field(default=0, ge=0, le=10)
+    awardedBy: str = Field(default="", max_length=200)
+    date: str = Field(default="", max_length=60)
+    note: str = Field(default="", max_length=1000)
+
+
+@router.post("/{user_id}/belt-history", status_code=201)
+def add_belt_history(
+    user_id: str,
+    body: BeltHistoryBody,
+    request: Request,
+    actor: User = Depends(require_super),
+    db: Session = Depends(get_db),
+):
+    target = _get_user(db, user_id)
+    entry = BeltHistory(
+        id=body.id or new_user_id(),
+        user_id=target.id,
+        belt_key=body.beltKey.strip() or target.belt_key,
+        stripes=body.stripes,
+        awarded_by=body.awardedBy.strip() or actor.full_name,
+        date=body.date.strip(),
+        note=body.note.strip(),
+    )
+    db.add(entry)
+    log_action(
+        db,
+        "user.belt_history_add",
+        request=request,
+        actor=actor,
+        target_id=target.id,
+        details={"entryId": entry.id, "beltKey": entry.belt_key, "stripes": entry.stripes, "date": entry.date},
+    )
+    db.commit()
+    return {"id": entry.id}
+
+
+@router.delete("/{user_id}/belt-history/{entry_id}", status_code=204)
+def delete_belt_history(
+    user_id: str,
+    entry_id: str,
+    request: Request,
+    actor: User = Depends(require_super),
+    db: Session = Depends(get_db),
+):
+    entry = db.scalar(select(BeltHistory).where(BeltHistory.user_id == user_id, BeltHistory.id == entry_id))
+    if entry is not None:
+        log_action(
+            db,
+            "user.belt_history_delete",
+            request=request,
+            actor=actor,
+            target_id=user_id,
+            details={"entryId": entry_id},
+        )
+        db.delete(entry)
+        db.commit()
+    return Response(status_code=204)
+
+
+@router.get("/{user_id}/stats")
+def user_stats(
+    user_id: str,
+    actor: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    from sqlalchemy import func
+    target = _get_user(db, user_id)
+    if not (actor.id == target.id or actor.role in STAFF):
+        raise HTTPException(403, "دسترسی کافی ندارید.")
+    total = db.scalar(
+        select(func.count()).select_from(Attendance).where(Attendance.member_id == target.id)
+    ) or 0
+    latest_bh = db.scalar(
+        select(BeltHistory)
+        .where(BeltHistory.user_id == target.id)
+        .order_by(BeltHistory.seq.desc())
+        .limit(1)
+    )
+    since_last = total
+    last_date = ""
+    if latest_bh is not None:
+        last_date = latest_bh.date or ""
+        # Compare YYYY-MM-DD dates when stored in ISO format; otherwise count from seq creation time fallback
+        if len(last_date) == 10 and last_date[4] == "-" and last_date[7] == "-":
+            since_last = db.scalar(
+                select(func.count())
+                .select_from(Attendance)
+                .where(Attendance.member_id == target.id, Attendance.date >= last_date)
+            ) or 0
+    return {
+        "totalSessions": int(total),
+        "sessionsSinceLastBelt": int(since_last),
+        "lastPromotionDate": last_date,
+    }

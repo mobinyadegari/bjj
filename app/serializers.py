@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from .deps import STAFF
 from .models import User
 
-_ONLINE_WINDOW_SECONDS = 180
+_ONLINE_WINDOW_SECONDS = 45
 
 
 def _is_online(last_seen: datetime | None) -> bool:
@@ -29,6 +29,9 @@ def user_dict(u: User, viewer: User) -> dict:
         "lastName": u.last_name,
         "email": (u.email or "") if full else "",
         "nationalId": (u.national_id or "") if full else "",
+        "age": u.age,
+        "phone": (u.phone or "") if full else "",
+        "onboardingDone": bool(u.onboarding_done),
         "password": "",  # هرگز رمز یا هش به کلاینت نمی‌رود
         "group": u.group_name,
         "beltKey": u.belt_key,
@@ -52,8 +55,19 @@ def user_dict(u: User, viewer: User) -> dict:
         "lastSeenAt": last_seen.isoformat() if last_seen else None,
         "awards": [
             {"id": a.id, "title": a.title, "date": a.date,
-             "description": a.description, "type": a.type}
+             "description": a.description, "type": a.type,
+             "imageBase64": a.image_b64 or ""}
             for a in u.awards
+        ],
+        "competitions": [
+            {"id": c.id, "title": c.title, "type": c.comp_type,
+             "date": c.date, "result": c.result, "description": c.description}
+            for c in u.competitions
+        ],
+        "beltHistory": [
+            {"id": h.id, "beltKey": h.belt_key, "stripes": h.stripes,
+             "awardedBy": h.awarded_by, "date": h.date, "note": h.note}
+            for h in u.belt_history
         ],
         "pointLogs": (
             [{"amount": l.amount, "reason": l.reason, "date": l.date} for l in u.point_logs]

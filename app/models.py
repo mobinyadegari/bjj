@@ -51,6 +51,9 @@ class User(Base):
     bio: Mapped[str] = mapped_column(Text, default="")
     gi_color: Mapped[str] = mapped_column(String(40), default="")
     nogi_color: Mapped[str] = mapped_column(String(40), default="")
+    age: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    phone: Mapped[str] = mapped_column(String(40), default="")
+    onboarding_done: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     awards: Mapped[list["Award"]] = relationship(
@@ -58,6 +61,12 @@ class User(Base):
     )
     point_logs: Mapped[list["PointLog"]] = relationship(
         cascade="all, delete-orphan", order_by="PointLog.seq.desc()", lazy="selectin"
+    )
+    competitions: Mapped[list["Competition"]] = relationship(
+        cascade="all, delete-orphan", order_by="Competition.seq.desc()", lazy="selectin"
+    )
+    belt_history: Mapped[list["BeltHistory"]] = relationship(
+        cascade="all, delete-orphan", order_by="BeltHistory.seq.desc()", lazy="selectin"
     )
 
 
@@ -71,6 +80,7 @@ class Award(Base):
     date: Mapped[str] = mapped_column(String(60), default="")
     description: Mapped[str] = mapped_column(Text, default="")
     type: Mapped[str] = mapped_column(String(20), default="gold")
+    image_b64: Mapped[str] = mapped_column(Text, default="")
 
 
 class PointLog(Base):
@@ -142,3 +152,29 @@ class AuditLog(Base):
     details: Mapped[dict] = mapped_column(JSON, default=dict)
     ip: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+
+
+class Competition(Base):
+    __tablename__ = "competitions"
+
+    seq: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    id: Mapped[str] = mapped_column(String(40), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(300), default="")
+    comp_type: Mapped[str] = mapped_column(String(80), default="گی")
+    date: Mapped[str] = mapped_column(String(60), default="")
+    result: Mapped[str] = mapped_column(String(120), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+
+
+class BeltHistory(Base):
+    __tablename__ = "belt_history"
+
+    seq: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    id: Mapped[str] = mapped_column(String(40), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    belt_key: Mapped[str] = mapped_column(String(20), default="white")
+    stripes: Mapped[int] = mapped_column(Integer, default=0)
+    awarded_by: Mapped[str] = mapped_column(String(200), default="")
+    date: Mapped[str] = mapped_column(String(60), default="")
+    note: Mapped[str] = mapped_column(Text, default="")

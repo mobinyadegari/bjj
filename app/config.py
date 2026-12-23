@@ -39,3 +39,7 @@ MAX_CONTENT_BYTES = 64_000
 
 LOGIN_MAX_FAILURES = int(os.getenv("LOGIN_MAX_FAILURES", "8"))
 LOGIN_WINDOW_SECONDS = int(os.getenv("LOGIN_WINDOW_SECONDS", "900"))
+
+# دامنه‌های مجاز برای وب‌اپلیکیشن (با کاما جدا شوند؛ پیش‌فرض * برای شروع راحت)
+_cors_raw = os.getenv("CORS_ORIGINS", "*").strip()
+CORS_ORIGINS = [o.strip() for o in _cors_raw.split(",") if o.strip()] or ["*"]
