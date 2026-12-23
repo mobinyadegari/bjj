@@ -6,9 +6,17 @@ from pathlib import Path
 DATA_DIR = Path(os.getenv("DATA_DIR", "./data")).resolve()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-# پیش‌فرض SQLite است؛ برای PostgreSQL مثلاً:
-# postgresql+psycopg://user:pass@db:5432/academy
-DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{DATA_DIR / 'academy.db'}")
+
+def _database_url(raw: str) -> str:
+    """آدرس PostgreSQL را برای درایور psycopg 3 یکدست می‌کند (Railway: postgres:// یا postgresql://)."""
+    for prefix in ("postgres://", "postgresql://"):
+        if raw.startswith(prefix):
+            return "postgresql+psycopg://" + raw[len(prefix) :]
+    return raw
+
+
+# در تولید DATABASE_URL (PostgreSQL) را تنظیم کنید؛ SQLite فقط جایگزین محلی است.
+DATABASE_URL = _database_url(os.getenv("DATABASE_URL", "").strip() or f"sqlite:///{DATA_DIR / 'academy.db'}")
 
 
 def _load_secret() -> str:
