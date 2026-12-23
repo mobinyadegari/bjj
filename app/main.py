@@ -21,6 +21,7 @@ from .routes_content import router as content_router
 from .routes_sync import router as sync_router
 from .routes_users import router as users_router
 from .security import hash_password, norm
+from .sqlite_import import import_sqlite, log_row_counts
 
 logging.basicConfig(
     level=logging.INFO,
@@ -108,7 +109,9 @@ async def lifespan(_: FastAPI):
     Base.metadata.create_all(engine)
     _ensure_user_columns()
     _ensure_award_columns()
+    import_sqlite(engine)  # قبل از ساخت ادمین اولیه
     bootstrap_admin()
+    log_row_counts(engine)
     yield
 
 
