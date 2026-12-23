@@ -339,3 +339,25 @@ def test_images_roundtrip_versions_and_visibility(client, admin):
 def test_validation_errors_are_plain_persian_strings(client, admin):
     r = client.post("/api/auth/login", json={"identifier": 5})
     assert r.status_code == 422 and isinstance(r.json()["detail"], str)
+
+
+def test_competitions_belt_history_and_stats(client, admin):
+    t = admin[0]
+    uid = make_member(client, t)["id"]
+    base = f"/api/users/{uid}"
+
+    r = client.post(f"{base}/competitions", json={"title": "قهرمانی کشور"}, headers=auth(t))
+    assert r.status_code == 201, r.text
+    comp = f"{base}/competitions/{r.json()['id']}"
+    assert client.put(comp, json={"title": "جام", "result": "طلا"}, headers=auth(t)).status_code == 204
+
+    r = client.post(f"{base}/belt-history", json={"beltKey": "blue", "date": "2026-01-01"}, headers=auth(t))
+    assert r.status_code == 201, r.text
+    entry = f"{base}/belt-history/{r.json()['id']}"
+
+    r = client.get(f"{base}/stats", headers=auth(t))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"totalSessions": 0, "sessionsSinceLastBelt": 0, "lastPromotionDate": "2026-01-01"}
+
+    assert client.delete(comp, headers=auth(t)).status_code == 204
+    assert client.delete(entry, headers=auth(t)).status_code == 204

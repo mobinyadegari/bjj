@@ -13,7 +13,7 @@ from . import validators as v
 from .audit import log_action
 from .db import get_db
 from .deps import STAFF, get_current_user, require_staff, require_super
-from .models import Award, Content, PointLog, User, UserImage
+from .models import Attendance, Award, BeltHistory, Competition, Content, PointLog, User, UserImage
 from .routes_auth import new_user_id
 from .security import digits_to_en, hash_password, norm
 from .serializers import can_see_user, user_dict
@@ -574,7 +574,7 @@ def delete_belt_history(
 @router.get("/{user_id}/stats")
 def user_stats(
     user_id: str,
-    actor: User = Depends(current_user),
+    actor: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     from sqlalchemy import func
