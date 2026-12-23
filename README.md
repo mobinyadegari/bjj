@@ -56,8 +56,8 @@ api.example.com {
 ## PostgreSQL
 
 ```fish
-pip install -r requirements-postgres.txt
-set -x DATABASE_URL postgresql+psycopg://user:pass@localhost:5432/academy
+# درایور psycopg در requirements.txt است؛ آدرس‌های postgres:// و postgresql:// هم پذیرفته می‌شوند
+set -x DATABASE_URL postgresql://user:pass@localhost:5432/academy
 ```
 
 ## تست
