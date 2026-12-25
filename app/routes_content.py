@@ -1,16 +1,20 @@
 import re
-from datetime import datetime
+import secrets
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from . import validators as v
 from .db import get_db
 from .deps import (
+    STAFF,
     can_create_education,
     can_manage_education_item,
+    can_view_content,
     get_current_user,
     require_super,
 )
@@ -35,7 +39,8 @@ SPEC: dict[str, tuple[set[str], set[str]]] = {
             "id", "type", "title", "body", "mediaUrl", "mediaUrls", "duration",
             "categories", "level",
             "authorId", "authorName", "authorRoleLabel", "authorBeltKey", "authorStripes",
-            "thumbnailUrl", "isDraft", "viewsCount", "likesCount", "createdAt",
+            "thumbnailUrl", "isDraft", "viewsCount", "likesCount",
+            "likedBy", "savedBy", "viewedBy", "comments", "createdAt",
         },
         {"id", "type", "title"},
     ),
@@ -52,6 +57,10 @@ class ContentBody(BaseModel):
     data: dict
 
 
+class CommentBody(BaseModel):
+    text: str
+
+
 def _clean_value(val, max_str: int = MAX_STR):
     if val is None or isinstance(val, (bool, int, float)):
         return val
@@ -60,9 +69,15 @@ def _clean_value(val, max_str: int = MAX_STR):
             raise HTTPException(422, "متن ارسالی خیلی طولانی است.")
         return val
     if isinstance(val, list):
-        if len(val) > 50:
+        if len(val) > 500:
             raise HTTPException(422, "لیست ارسالی خیلی بلند است.")
-        return [_clean_value(x, max_str=max_str) for x in val if isinstance(x, (str, int, float, bool))]
+        out = []
+        for x in val:
+            if isinstance(x, (str, int, float, bool)):
+                out.append(_clean_value(x, max_str=max_str))
+            elif isinstance(x, dict):
+                out.append({str(k): _clean_value(v2, max_str=1000) for k, v2 in x.items() if isinstance(v2, (str, int, float, bool))})
+        return out
     raise HTTPException(422, "ساختار داده نامعتبر است.")
 
 
@@ -133,6 +148,13 @@ def _check_kind(kind: str, item_id: str) -> None:
         raise HTTPException(404, "شناسه‌ی نامعتبر؛ برای این نوع فقط «main» مجاز است.")
 
 
+def _get_education_row(db: Session, item_id: str) -> Content:
+    row = db.get(Content, ("education", item_id))
+    if row is None:
+        raise HTTPException(404, "محتوای آموزشی پیدا نشد.")
+    return row
+
+
 @router.put("/{kind}/{item_id}", status_code=204)
 def put_content(
     kind: str, item_id: str, body: ContentBody,
@@ -161,14 +183,19 @@ def put_content(
             if not str(data.get("authorName") or "").strip():
                 data["authorName"] = actor.full_name
         else:
-            for key in ("authorId", "authorName", "authorRoleLabel", "authorBeltKey", "authorStripes"):
-                if row.data.get(key) not in (None, ""):
+            # حفظ مشخصات منتشرکننده اصلی و آمار تعاملات هنگام ویرایش
+            for key in (
+                "authorId", "authorName", "authorRoleLabel", "authorBeltKey", "authorStripes",
+                "viewsCount", "likesCount", "likedBy", "savedBy", "viewedBy", "comments",
+            ):
+                if key in row.data and row.data[key] not in (None, ""):
                     data[key] = row.data[key]
 
     if row is None:
         db.add(Content(kind=kind, id=item_id, data=data))
     else:
         row.data = data
+        flag_modified(row, "data")
 
     if kind == "daynotes":
         for other in db.scalars(select(Content).where(Content.kind == "daynotes", Content.id != item_id)):
@@ -176,6 +203,134 @@ def put_content(
                 db.delete(other)
     db.commit()
     return Response(status_code=204)
+
+
+# ---------- تعاملات واقعی آموزش: بازدید، لایک، ذخیره، کامنت ----------
+
+@router.post("/education/{item_id}/view")
+def record_education_view(
+    item_id: str,
+    actor: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not can_view_content(actor):
+        raise HTTPException(403, "حساب شما غیرفعال است.")
+    row = _get_education_row(db, item_id)
+    data = dict(row.data)
+    viewed_by = list(data.get("viewedBy") or [])
+    if actor.id not in viewed_by:
+        viewed_by.append(actor.id)
+        data["viewedBy"] = viewed_by
+        data["viewsCount"] = max(int(data.get("viewsCount") or 0) + 1, len(viewed_by))
+        row.data = data
+        flag_modified(row, "data")
+        db.commit()
+    return {"viewsCount": int(data.get("viewsCount") or len(viewed_by))}
+
+
+@router.post("/education/{item_id}/like")
+def toggle_education_like(
+    item_id: str,
+    actor: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not can_view_content(actor):
+        raise HTTPException(403, "حساب شما غیرفعال است.")
+    row = _get_education_row(db, item_id)
+    data = dict(row.data)
+    liked_by = list(data.get("likedBy") or [])
+    if actor.id in liked_by:
+        liked_by = [uid for uid in liked_by if uid != actor.id]
+        liked = False
+    else:
+        liked_by.append(actor.id)
+        liked = True
+    data["likedBy"] = liked_by
+    data["likesCount"] = len(liked_by)
+    row.data = data
+    flag_modified(row, "data")
+    db.commit()
+    return {"liked": liked, "likesCount": len(liked_by), "likedBy": liked_by}
+
+
+@router.post("/education/{item_id}/save")
+def toggle_education_save(
+    item_id: str,
+    actor: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not can_view_content(actor):
+        raise HTTPException(403, "حساب شما غیرفعال است.")
+    row = _get_education_row(db, item_id)
+    data = dict(row.data)
+    saved_by = list(data.get("savedBy") or [])
+    if actor.id in saved_by:
+        saved_by = [uid for uid in saved_by if uid != actor.id]
+        saved = False
+    else:
+        saved_by.append(actor.id)
+        saved = True
+    data["savedBy"] = saved_by
+    row.data = data
+    flag_modified(row, "data")
+    db.commit()
+    return {"saved": saved, "savedBy": saved_by}
+
+
+@router.post("/education/{item_id}/comments")
+def add_education_comment(
+    item_id: str,
+    body: CommentBody,
+    actor: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not can_view_content(actor):
+        raise HTTPException(403, "حساب شما غیرفعال است.")
+    text = (body.text or "").strip()
+    if not text:
+        raise HTTPException(422, "متن نظر نمی‌تواند خالی باشد.")
+    if len(text) > 1000:
+        raise HTTPException(422, "متن نظر خیلی طولانی است.")
+    row = _get_education_row(db, item_id)
+    data = dict(row.data)
+    comments = list(data.get("comments") or [])
+    comment = {
+        "id": secrets.token_hex(8),
+        "authorId": actor.id,
+        "authorName": actor.full_name,
+        "beltKey": actor.belt_key,
+        "stripes": int(actor.stripes or 0),
+        "text": text,
+        "createdAt": datetime.now(timezone.utc).isoformat(),
+    }
+    comments.insert(0, comment)
+    data["comments"] = comments[:500]
+    row.data = data
+    flag_modified(row, "data")
+    db.commit()
+    return {"comment": comment, "commentsCount": len(data["comments"])}
+
+
+@router.delete("/education/{item_id}/comments/{comment_id}")
+def delete_education_comment(
+    item_id: str,
+    comment_id: str,
+    actor: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    row = _get_education_row(db, item_id)
+    data = dict(row.data)
+    comments = list(data.get("comments") or [])
+    target = next((c for c in comments if str(c.get("id")) == comment_id), None)
+    if target is None:
+        raise HTTPException(404, "نظر پیدا نشد.")
+    if actor.role not in STAFF and str(target.get("authorId") or "") != actor.id:
+        raise HTTPException(403, "فقط نویسنده نظر یا ادمین می‌توانند آن را حذف کنند.")
+    data["comments"] = [c for c in comments if str(c.get("id")) != comment_id]
+    row.data = data
+    flag_modified(row, "data")
+    db.commit()
+    return {"ok": True, "commentsCount": len(data["comments"])}
 
 
 @router.delete("/messages", status_code=204)
