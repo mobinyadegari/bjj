@@ -13,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -39,6 +40,10 @@ class User(Base):
     belt_key: Mapped[str] = mapped_column(String(20), default="white")
     stripes: Mapped[int] = mapped_column(Integer, default=0)
     role: Mapped[str] = mapped_column(String(20), default="member")  # member|admin|superAdmin
+    # کلیدهای دسترسی سفارشی ادمین؛ NULL = دسترسی‌های پیش‌فرض
+    admin_permissions: Mapped[list | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=False)
     points: Mapped[int] = mapped_column(Integer, default=0)
     training_style: Mapped[str] = mapped_column(String(10), default="gi")

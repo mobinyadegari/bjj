@@ -10,6 +10,34 @@ from .security import decode_token
 STAFF = {"admin", "superAdmin"}
 _PRESENCE_THROTTLE_SECONDS = 15
 
+ALL_KEYS = [
+    "canAddUser", "canToggleActive", "canPostContent", "canManageUsers",
+    "canManageBelts", "canAwardItems", "canGivePoints",
+]
+DEFAULT_ADMIN_KEYS = ["canAddUser", "canToggleActive", "canPostContent"]
+
+
+def admin_permissions(user: User) -> list[str]:
+    """دسترسی‌های مؤثر کاربر."""
+    if user.role == "superAdmin":
+        return list(ALL_KEYS)
+    if user.role != "admin":
+        return []
+    return list(user.admin_permissions or DEFAULT_ADMIN_KEYS)
+
+
+def has_permission(user: User, key: str) -> bool:
+    return key in admin_permissions(user)
+
+
+def require_permission(key: str):
+    def dependency(user: User = Depends(get_current_user)) -> User:
+        if not has_permission(user, key):
+            raise HTTPException(403, "دسترسی کافی ندارید.")
+        return user
+
+    return dependency
+
 
 def get_current_user(
     authorization: str = Header(default=""),

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from . import validators as v
 from .db import get_db
-from .deps import require_super
+from .deps import get_current_user, has_permission, require_super
 from .models import Content, User
 
 router = APIRouter(prefix="/api/content", tags=["content"])
@@ -33,6 +33,8 @@ SPEC: dict[str, tuple[set[str], set[str]]] = {
 }
 SINGLETON = {"links", "video"}
 SINGLETON_ID = "main"
+# محتوای آموزشی و اطلاعیه‌ها؛ با دسترسی canPostContent برای ادمین هم باز است
+POSTABLE = {"education", "messages", "video"}
 MAX_STR = 5000
 
 
@@ -110,10 +112,16 @@ def _check_kind(kind: str, item_id: str) -> None:
         raise HTTPException(404, "شناسه‌ی نامعتبر؛ برای این نوع فقط «main» مجاز است.")
 
 
+def require_content_editor(kind: str, user: User = Depends(get_current_user)) -> User:
+    if user.role == "superAdmin" or (kind in POSTABLE and has_permission(user, "canPostContent")):
+        return user
+    raise HTTPException(403, "دسترسی کافی ندارید.")
+
+
 @router.put("/{kind}/{item_id}", status_code=204)
 def put_content(
     kind: str, item_id: str, body: ContentBody,
-    actor: User = Depends(require_super), db: Session = Depends(get_db),
+    actor: User = Depends(require_content_editor), db: Session = Depends(get_db),
 ):
     _check_kind(kind, item_id)
     if len(item_id) > 40:
@@ -150,7 +158,7 @@ def clear_messages_of_type(
 @router.delete("/{kind}/{item_id}", status_code=204)
 def delete_content(
     kind: str, item_id: str,
-    actor: User = Depends(require_super), db: Session = Depends(get_db),
+    actor: User = Depends(require_content_editor), db: Session = Depends(get_db),
 ):
     _check_kind(kind, item_id)
     row = db.get(Content, (kind, item_id))

@@ -1,7 +1,7 @@
 """تبدیل مدل‌ها به همان JSON‌ای که اپ موبایل (AppStore) ذخیره و لود می‌کند."""
 from datetime import datetime, timezone
 
-from .deps import STAFF
+from .deps import STAFF, admin_permissions
 from .models import User
 
 _ONLINE_WINDOW_SECONDS = 45
@@ -37,6 +37,7 @@ def user_dict(u: User, viewer: User) -> dict:
         "beltKey": u.belt_key,
         "stripes": u.stripes,
         "role": u.role,
+        "adminPermissions": admin_permissions(u),
         "isActive": u.is_active,
         "points": u.points,
         "trainingStyle": u.training_style,

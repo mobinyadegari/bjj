@@ -47,8 +47,12 @@ def _ensure_user_columns() -> None:
         "age": "INTEGER",
         "phone": "VARCHAR(40) DEFAULT ''",
         "onboarding_done": "BOOLEAN DEFAULT FALSE",
+        "admin_permissions": "JSON",
     }
     with engine.begin() as conn:
+        if engine.dialect.name == "postgresql":
+            conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_permissions JSONB"))
+            existing.add("admin_permissions")
         for col, ddl in additions.items():
             if col not in existing:
                 conn.execute(text(f"ALTER TABLE users ADD COLUMN {col} {ddl}"))
