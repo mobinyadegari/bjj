@@ -12,7 +12,14 @@ from . import config
 from . import validators as v
 from .audit import log_action
 from .db import get_db
-from .deps import STAFF, get_current_user, require_staff, require_super
+from .deps import (
+    ALL_KEYS,
+    STAFF,
+    get_current_user,
+    has_permission,
+    require_permission,
+    require_super,
+)
 from .models import Attendance, Award, BeltHistory, Competition, Content, PointLog, User, UserImage
 from .routes_auth import new_user_id
 from .security import digits_to_en, hash_password, norm
@@ -49,7 +56,7 @@ def _branch_ids_exist(db: Session, ids: list[str]) -> list[str]:
 
 
 @router.post("", status_code=201)
-def create_user(body: CreateUserBody, request: Request, actor: User = Depends(require_staff), db: Session = Depends(get_db)):
+def create_user(body: CreateUserBody, request: Request, actor: User = Depends(require_permission("canAddUser")), db: Session = Depends(get_db)):
     full = body.fullName.strip()
     err = (
         v.validate_name(full, "نام و نام خانوادگی")
@@ -86,7 +93,7 @@ def create_user(body: CreateUserBody, request: Request, actor: User = Depends(re
         belt_key=body.beltKey,
         stripes=v.clamp_stripes(body.beltKey, body.stripes),
         role=role,
-        is_active=body.isActive,
+        is_active=body.isActive and has_permission(actor, "canToggleActive"),
         training_style=body.trainingStyle,
         branch_ids=_branch_ids_exist(db, body.branchIds),
         gold_tick=role == "superAdmin",
@@ -120,6 +127,7 @@ class PatchUserBody(BaseModel):
     phone: str | None = Field(default=None, max_length=40)
     onboardingDone: bool | None = None
     hideFromRanking: bool | None = None
+    adminPermissions: list[str] | None = Field(default=None, max_length=50)
 
 
 def _get_user(db: Session, user_id: str) -> User:
@@ -127,6 +135,14 @@ def _get_user(db: Session, user_id: str) -> User:
     if u is None:
         raise HTTPException(404, "کاربر پیدا نشد.")
     return u
+
+
+def _managed_target(db: Session, actor: User, user_id: str) -> User:
+    """ادمین معمولی (حتی با دسترسی سفارشی) فقط روی شاگردها اختیار دارد."""
+    target = _get_user(db, user_id)
+    if actor.role != "superAdmin" and target.role != "member":
+        raise HTTPException(403, "دسترسی کافی ندارید.")
+    return target
 
 
 def _super_count(db: Session, exclude_id: str) -> int:
@@ -148,8 +164,13 @@ def patch_user(
     # ادمین معمولی فقط روی شاگردها اختیار دارد، نه روی ادمین‌ها
     staff_can_touch = is_super or (is_staff and target.role == "member")
 
+    if body.adminPermissions is not None:
+        if not is_super:
+            raise HTTPException(403, "فقط ادمین پلاس می‌تواند دسترسی ادمین‌ها را تغییر دهد.")
+        target.admin_permissions = [k for k in ALL_KEYS if k in body.adminPermissions]
+
     if body.isActive is not None:
-        if not staff_can_touch:
+        if not (is_super or (has_permission(actor, "canToggleActive") and target.role == "member")):
             raise HTTPException(403, "دسترسی کافی ندارید.")
         target.is_active = body.isActive
 
@@ -161,8 +182,8 @@ def patch_user(
         target.role = body.role
 
     if body.beltKey is not None or body.stripes is not None:
-        if not is_super:
-            raise HTTPException(403, "فقط ادمین پلاس می‌تواند کمربند را تغییر دهد.")
+        if not (is_super or (has_permission(actor, "canManageBelts") and target.role == "member")):
+            raise HTTPException(403, "دسترسی تغییر کمربند را ندارید.")
         belt = body.beltKey if body.beltKey is not None else target.belt_key
         if belt not in v.BELTS:
             raise HTTPException(422, "رنگ کمربند نامعتبر است.")
@@ -225,10 +246,10 @@ def patch_user(
 
 
 @router.delete("/{user_id}", status_code=204)
-def delete_user(user_id: str, request: Request, actor: User = Depends(require_super), db: Session = Depends(get_db)):
+def delete_user(user_id: str, request: Request, actor: User = Depends(require_permission("canManageUsers")), db: Session = Depends(get_db)):
     if user_id == actor.id:
         raise HTTPException(409, "حذف حساب خودتان مجاز نیست.")
-    target = _get_user(db, user_id)
+    target = _managed_target(db, actor, user_id)
     if target.role == "superAdmin" and _super_count(db, target.id) == 0:
         raise HTTPException(409, "حداقل یک ادمین پلاس باید باقی بماند.")
     log_action(db, 'user.delete', request=request, actor=actor, target_id=target.id, details={'fullName': target.full_name, 'role': target.role})
@@ -246,13 +267,13 @@ def reset_password(
     user_id: str,
     body: ResetPasswordBody,
     request: Request,
-    actor: User = Depends(require_super),
+    actor: User = Depends(require_permission("canManageUsers")),
     db: Session = Depends(get_db),
 ):
     err = v.validate_password(body.newPassword)
     if err:
         raise HTTPException(422, err)
-    target = _get_user(db, user_id)
+    target = _managed_target(db, actor, user_id)
     target.password_hash = hash_password(body.newPassword)
     target.pw_version += 1
     log_action(db, 'user.password_reset', request=request, actor=actor, target_id=target.id)
@@ -271,8 +292,8 @@ class AwardBody(BaseModel):
 
 
 @router.post("/{user_id}/awards", status_code=201)
-def add_award(user_id: str, body: AwardBody, request: Request, actor: User = Depends(require_super), db: Session = Depends(get_db)):
-    target = _get_user(db, user_id)
+def add_award(user_id: str, body: AwardBody, request: Request, actor: User = Depends(require_permission("canAwardItems")), db: Session = Depends(get_db)):
+    target = _managed_target(db, actor, user_id)
     if not body.title.strip():
         raise HTTPException(422, "عنوان مدال را وارد کنید.")
     award = Award(
@@ -293,8 +314,9 @@ def add_award(user_id: str, body: AwardBody, request: Request, actor: User = Dep
 @router.put("/{user_id}/awards/{award_id}", status_code=204)
 def update_award(
     user_id: str, award_id: str, body: AwardBody,
-    actor: User = Depends(require_super), db: Session = Depends(get_db),
+    actor: User = Depends(require_permission("canAwardItems")), db: Session = Depends(get_db),
 ):
+    _managed_target(db, actor, user_id)
     award = db.scalar(select(Award).where(Award.user_id == user_id, Award.id == award_id))
     if award is None:
         raise HTTPException(404, "مدال پیدا نشد.")
@@ -309,7 +331,8 @@ def update_award(
 
 
 @router.delete("/{user_id}/awards/{award_id}", status_code=204)
-def delete_award(user_id: str, award_id: str, request: Request, actor: User = Depends(require_super), db: Session = Depends(get_db)):
+def delete_award(user_id: str, award_id: str, request: Request, actor: User = Depends(require_permission("canAwardItems")), db: Session = Depends(get_db)):
+    _managed_target(db, actor, user_id)
     award = db.scalar(select(Award).where(Award.user_id == user_id, Award.id == award_id))
     if award is not None:
         log_action(db, 'user.award_delete', request=request, actor=actor, target_id=user_id, details={'awardId': award_id})
@@ -325,8 +348,8 @@ class PointsBody(BaseModel):
 
 
 @router.post("/{user_id}/points", status_code=204)
-def give_points(user_id: str, body: PointsBody, request: Request, actor: User = Depends(require_super), db: Session = Depends(get_db)):
-    target = _get_user(db, user_id)
+def give_points(user_id: str, body: PointsBody, request: Request, actor: User = Depends(require_permission("canGivePoints")), db: Session = Depends(get_db)):
+    target = _managed_target(db, actor, user_id)
     target.points += body.amount
     db.add(PointLog(user_id=target.id, amount=body.amount, reason=body.reason.strip(), date=body.date.strip()))
     log_action(db, 'user.points', request=request, actor=actor, target_id=target.id, details={'amount': body.amount, 'reason': body.reason.strip()})
@@ -522,10 +545,10 @@ def add_belt_history(
     user_id: str,
     body: BeltHistoryBody,
     request: Request,
-    actor: User = Depends(require_super),
+    actor: User = Depends(require_permission("canManageBelts")),
     db: Session = Depends(get_db),
 ):
-    target = _get_user(db, user_id)
+    target = _managed_target(db, actor, user_id)
     entry = BeltHistory(
         id=body.id or new_user_id(),
         user_id=target.id,
@@ -553,9 +576,10 @@ def delete_belt_history(
     user_id: str,
     entry_id: str,
     request: Request,
-    actor: User = Depends(require_super),
+    actor: User = Depends(require_permission("canManageBelts")),
     db: Session = Depends(get_db),
 ):
+    _managed_target(db, actor, user_id)
     entry = db.scalar(select(BeltHistory).where(BeltHistory.user_id == user_id, BeltHistory.id == entry_id))
     if entry is not None:
         log_action(
