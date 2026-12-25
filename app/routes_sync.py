@@ -62,7 +62,19 @@ def sync(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
         "dayNotes": [r.data for r in sorted(of("daynotes"), key=lambda r: r.created_at)],
         "links": links,
         "messages": [r.data for r in sorted(of("messages"), key=_created_key, reverse=True)] if content_ok else [],
-        "education": [r.data for r in sorted(of("education"), key=_created_key, reverse=True)] if content_ok else [],
+        "education": [
+            r.data
+            for r in sorted(of("education"), key=_created_key, reverse=True)
+            if (
+                not r.data.get("isDraft")
+                or user.role in {"admin", "superAdmin"}
+                or str(r.data.get("authorId") or "") == user.id
+                or (
+                    not str(r.data.get("authorId") or "").strip()
+                    and str(r.data.get("authorName") or "").strip() == (user.full_name or "").strip()
+                )
+            )
+        ] if content_ok else [],
         "video": video if content_ok else None,
     }
     return {

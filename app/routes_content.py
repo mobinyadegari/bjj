@@ -8,7 +8,12 @@ from sqlalchemy.orm import Session
 
 from . import validators as v
 from .db import get_db
-from .deps import require_super
+from .deps import (
+    can_create_education,
+    can_manage_education_item,
+    get_current_user,
+    require_super,
+)
 from .models import Content, User
 
 router = APIRouter(prefix="/api/content", tags=["content"])
@@ -25,32 +30,39 @@ SPEC: dict[str, tuple[set[str], set[str]]] = {
     "messages": ({"id", "title", "body", "type", "authorName", "authorTitle", "authorBeltKey",
                   "authorStripes", "branchId", "style", "createdAt", "expiresAt"},
                  {"id", "type", "createdAt", "expiresAt"}),
-    "education": ({"id", "type", "title", "body", "mediaUrl", "mediaUrls", "duration",
-                   "categories", "level", "authorName", "createdAt"},
-                  {"id", "type", "title"}),
+    "education": (
+        {
+            "id", "type", "title", "body", "mediaUrl", "mediaUrls", "duration",
+            "categories", "level",
+            "authorId", "authorName", "authorRoleLabel", "authorBeltKey", "authorStripes",
+            "thumbnailUrl", "isDraft", "viewsCount", "likesCount", "createdAt",
+        },
+        {"id", "type", "title"},
+    ),
     "links": ({"website", "instagram", "youtube", "phone", "whatsapp", "telegram", "bale"}, set()),
     "video": ({"authorName", "title", "description", "duration", "date", "videoUrl", "tags"}, {"title"}),
 }
 SINGLETON = {"links", "video"}
 SINGLETON_ID = "main"
 MAX_STR = 5000
+MAX_THUMB_STR = 1_500_000
 
 
 class ContentBody(BaseModel):
     data: dict
 
 
-def _clean_value(val):
+def _clean_value(val, max_str: int = MAX_STR):
     if val is None or isinstance(val, (bool, int, float)):
         return val
     if isinstance(val, str):
-        if len(val) > MAX_STR:
+        if len(val) > max_str:
             raise HTTPException(422, "متن ارسالی خیلی طولانی است.")
         return val
     if isinstance(val, list):
         if len(val) > 50:
             raise HTTPException(422, "لیست ارسالی خیلی بلند است.")
-        return [_clean_value(x) for x in val if isinstance(x, (str, int, float, bool))]
+        return [_clean_value(x, max_str=max_str) for x in val if isinstance(x, (str, int, float, bool))]
     raise HTTPException(422, "ساختار داده نامعتبر است.")
 
 
@@ -64,7 +76,11 @@ def _iso(val) -> bool:
 
 def _validate(db: Session, kind: str, item_id: str, raw: dict) -> dict:
     allowed, required = SPEC[kind]
-    data = {k: _clean_value(raw[k]) for k in allowed if k in raw}
+    data = {}
+    for k in allowed:
+        if k in raw:
+            limit = MAX_THUMB_STR if (kind == "education" and k == "thumbnailUrl") else MAX_STR
+            data[k] = _clean_value(raw[k], max_str=limit)
     if kind not in SINGLETON:
         data["id"] = item_id
     for key in required:
@@ -96,10 +112,17 @@ def _validate(db: Session, kind: str, item_id: str, raw: dict) -> dict:
         if not (_iso(data["createdAt"]) and _iso(data["expiresAt"])):
             raise HTTPException(422, "زمان پیام نامعتبر است.")
     elif kind == "education":
-        if data["type"] not in {"video", "blog"}:
+        if data["type"] not in {"video", "reel", "blog"}:
             raise HTTPException(422, "نوع محتوا نامعتبر است.")
         if "createdAt" in data and not _iso(data["createdAt"]):
             raise HTTPException(422, "زمان نامعتبر است.")
+        thumb = str(data.get("thumbnailUrl") or "").strip()
+        if thumb and not (
+            thumb.startswith("data:image/")
+            or thumb.startswith("http://")
+            or thumb.startswith("https://")
+        ):
+            data["thumbnailUrl"] = ""
     return data
 
 
@@ -113,21 +136,41 @@ def _check_kind(kind: str, item_id: str) -> None:
 @router.put("/{kind}/{item_id}", status_code=204)
 def put_content(
     kind: str, item_id: str, body: ContentBody,
-    actor: User = Depends(require_super), db: Session = Depends(get_db),
+    actor: User = Depends(get_current_user), db: Session = Depends(get_db),
 ):
     _check_kind(kind, item_id)
     if len(item_id) > 40:
         raise HTTPException(422, "شناسه‌ی نامعتبر است.")
-    data = _validate(db, kind, item_id, body.data)
 
     row = db.get(Content, (kind, item_id))
+    if kind == "education":
+        if not can_create_education(actor):
+            raise HTTPException(403, "دسترسی ثبت یا ویرایش محتوای آموزشی را ندارید.")
+        if row is not None and not can_manage_education_item(actor, row.data):
+            raise HTTPException(403, "فقط منتشرکننده یا ادمین می‌توانند این محتوا را ویرایش کنند.")
+    else:
+        if actor.role != "superAdmin":
+            raise HTTPException(403, "فقط ادمین پلاس به این بخش دسترسی دارد.")
+
+    data = _validate(db, kind, item_id, body.data)
+
+    if kind == "education":
+        if row is None:
+            if not str(data.get("authorId") or "").strip():
+                data["authorId"] = actor.id
+            if not str(data.get("authorName") or "").strip():
+                data["authorName"] = actor.full_name
+        else:
+            for key in ("authorId", "authorName", "authorRoleLabel", "authorBeltKey", "authorStripes"):
+                if row.data.get(key) not in (None, ""):
+                    data[key] = row.data[key]
+
     if row is None:
         db.add(Content(kind=kind, id=item_id, data=data))
     else:
         row.data = data
 
     if kind == "daynotes":
-        # برای هر (تاریخ، شعبه) فقط یک یادداشت؛ مثل setCalendarDayNote در اپ
         for other in db.scalars(select(Content).where(Content.kind == "daynotes", Content.id != item_id)):
             if other.data.get("dateKey") == data["dateKey"] and (other.data.get("branchId") or "") == (data.get("branchId") or ""):
                 db.delete(other)
@@ -150,14 +193,23 @@ def clear_messages_of_type(
 @router.delete("/{kind}/{item_id}", status_code=204)
 def delete_content(
     kind: str, item_id: str,
-    actor: User = Depends(require_super), db: Session = Depends(get_db),
+    actor: User = Depends(get_current_user), db: Session = Depends(get_db),
 ):
     _check_kind(kind, item_id)
     row = db.get(Content, (kind, item_id))
+
+    if kind == "education":
+        if not can_create_education(actor):
+            raise HTTPException(403, "دسترسی حذف محتوای آموزشی را ندارید.")
+        if row is not None and not can_manage_education_item(actor, row.data):
+            raise HTTPException(403, "فقط منتشرکننده یا ادمین می‌توانند این محتوا را حذف کنند.")
+    else:
+        if actor.role != "superAdmin":
+            raise HTTPException(403, "فقط ادمین پلاس به این بخش دسترسی دارد.")
+
     if row is not None:
         db.delete(row)
     if kind == "branches":
-        # وابسته‌ها بی‌صاحب نمانند (مثل removeBranch در اپ)
         for other in db.scalars(select(Content).where(Content.kind.in_(("sessions", "daynotes")))):
             if other.data.get("branchId") == item_id:
                 db.delete(other)

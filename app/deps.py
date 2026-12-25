@@ -1,5 +1,3 @@
-from datetime import datetime, timezone
-
 from fastapi import Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
@@ -8,7 +6,6 @@ from .models import User
 from .security import decode_token
 
 STAFF = {"admin", "superAdmin"}
-_PRESENCE_THROTTLE_SECONDS = 15
 
 
 def get_current_user(
@@ -23,14 +20,6 @@ def get_current_user(
     user = db.get(User, str(data.get("sub", "")))
     if user is None or user.pw_version != data.get("pv"):
         raise HTTPException(401, "نشست شما منقضی شده است؛ دوباره وارد شوید.")
-
-    now = datetime.now(timezone.utc)
-    last = user.last_seen_at
-    if last is not None and last.tzinfo is None:
-        last = last.replace(tzinfo=timezone.utc)
-    if last is None or (now - last).total_seconds() >= _PRESENCE_THROTTLE_SECONDS:
-        user.last_seen_at = now
-        db.commit()
     return user
 
 
@@ -49,3 +38,21 @@ def require_super(user: User = Depends(get_current_user)) -> User:
 def can_view_content(user: User) -> bool:
     """شاگرد غیرفعال فقط رتبه‌بندی و برنامه را می‌بیند."""
     return user.role != "member" or user.is_active
+
+
+def can_create_education(user: User) -> bool:
+    """ادمین، ادمین پلاس، استاد (تیک طلایی) و دستیار استاد."""
+    return user.role in STAFF or bool(user.gold_tick) or bool(user.assistant_tick)
+
+
+def can_manage_education_item(user: User, data: dict) -> bool:
+    """ادمین‌ها همه را مدیریت می‌کنند؛ استاد/دستیار فقط محتوای خودشان را."""
+    if user.role in STAFF:
+        return True
+    if not (user.gold_tick or user.assistant_tick):
+        return False
+    author_id = str(data.get("authorId") or "").strip()
+    if author_id:
+        return author_id == user.id
+    author_name = str(data.get("authorName") or "").strip()
+    return bool(author_name) and author_name == (user.full_name or "").strip()
