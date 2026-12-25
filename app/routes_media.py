@@ -17,7 +17,7 @@ MEDIA_DIR = config.DATA_DIR / "media"
 MEDIA_DIR.mkdir(parents=True, exist_ok=True)
 
 ALLOWED_EXTS = {".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi"}
-MAX_VIDEO_BYTES = int(os.getenv("MAX_VIDEO_BYTES", str(100 * 1024 * 1024)))
+MAX_VIDEO_BYTES = int(os.getenv("MAX_VIDEO_BYTES", str(100 * 1024 * 1024)))  # 100 MB
 _SAFE_NAME_RX = re.compile(r"^[a-zA-Z0-9_.-]+$")
 _RANGE_RX = re.compile(r"^bytes=(\d*)-(\d*)$")
 
