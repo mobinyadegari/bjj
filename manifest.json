@@ -1,0 +1,29 @@
+{
+    "name": "Iran Jiu-Jitsu",
+    "short_name": "Iran Jiu-Jitsu",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#0D0F12",
+    "theme_color": "#0D0F12",
+    "description": "Iran Jiu-Jitsu Academy",
+    "orientation": "portrait-primary",
+    "prefer_related_applications": false,
+    "icons": [
+        {
+            "src": "icons/icon_logo.webp",
+            "sizes": "192x192",
+            "type": "image/webp"
+        },
+        {
+            "src": "icons/icon_logo.webp",
+            "sizes": "512x512",
+            "type": "image/webp"
+        },
+        {
+            "src": "icons/icon_logo.webp",
+            "sizes": "512x512",
+            "type": "image/webp",
+            "purpose": "maskable"
+        }
+    ]
+}
