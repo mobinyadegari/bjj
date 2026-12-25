@@ -1,9 +1,11 @@
 import logging
+import os
 import secrets
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
@@ -59,6 +61,22 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Iran Jiu-Jitsu Academy API", version="1.0.0", lifespan=lifespan)
+
+# فعال‌سازی CORS برای وب‌اپ GitHub Pages و تست محلی
+_extra_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "https://mobinyadegari.github.io",
+        *_extra_origins,
+    ],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["Content-Range", "Accept-Ranges", "Content-Length"],
+)
+
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(content_router)
@@ -68,7 +86,6 @@ app.include_router(sync_router)
 
 @app.exception_handler(RequestValidationError)
 async def _validation_handler(_: Request, exc: RequestValidationError):
-    # اپ فقط یک متن فارسی ساده نشان می‌دهد
     return JSONResponse(status_code=422, content={"detail": "اطلاعات ارسالی نامعتبر است."})
 
 
