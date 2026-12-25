@@ -18,6 +18,7 @@ from .routes_attendance import router as attendance_router
 from .routes_audit import router as audit_router
 from .routes_auth import new_user_id, router as auth_router
 from .routes_content import router as content_router
+from .routes_media import router as media_router
 from .routes_sync import router as sync_router
 from .routes_users import router as users_router
 from .security import hash_password, norm
@@ -126,6 +127,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(content_router)
+app.include_router(media_router)
 app.include_router(sync_router)
 app.include_router(attendance_router)
 app.include_router(audit_router)
